@@ -36,8 +36,8 @@ Strict downward dependencies (`meta` → `model` → `core` → `platform` → `
 
 - Root layout (`extension.toml` + `languages/blood/`) is a valid Zed extension for **zed: install dev extension**.
 - Version lives in `src/meta.blood` (`0.1` / `0.1.0`), synced with `extension.toml` and `package.blood` (enforced by `tests/test_architecture.py`).
-- Deliverable installer: `install.sh` (builds `zed-blood` when `blood` is installed, falls back to Python 3 + `tree-sitter` otherwise).
-- Runtime paths: `~/.local/share/zed/extensions/installed/blood/`, `~/.local/share/zed/extensions/index.json`, `~/.cache/zed-blood/`, `~/.local/bin/zed-blood`.
+- Deliverable installers: `install.sh` (Linux, builds `zed-blood` when `blood` is installed, falls back to Python 3 + `tree-sitter`) and `install.ps1` (best-effort Windows PowerShell 5.1/7+, builds `zed-blood.exe` when `blood` is installed, falls back to pure PowerShell).
+- Runtime paths: Linux `~/.local/share/zed/extensions/installed/blood/`, `~/.local/share/zed/extensions/index.json`, `~/.cache/zed-blood/`, `~/.local/bin/zed-blood`; Windows `%LOCALAPPDATA%\Zed\extensions\installed\blood\`, `%LOCALAPPDATA%\Zed\extensions\index.json`, `%LOCALAPPDATA%\zed-blood\`.
 - Separate GitHub mirror: `https://github.com/gerardlesan/zed-blood` (1:1 commit mirror with monorepo `zed-blood/`).
 
 ## External Quirks & Invariants

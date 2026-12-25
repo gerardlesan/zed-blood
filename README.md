@@ -20,7 +20,9 @@ Syntax highlighting and editor support for the [Blood](https://blood-lang.org/) 
 - **Editor essentials:** bracket matching & auto-closing (`config.toml`, `brackets.scm`), indentation (`indents.scm`), symbol outline (`outline.scm`), comment/string overrides (`overrides.scm`), Vim/Zed textobjects (`textobjects.scm`), and gutter run buttons for `test "..."` and `fn main()` (`runnables.scm`, `tasks.json`).
 - **Native Blood installer CLI (`zed-blood`) + `install.sh`:** compiles `tree-sitter-blood` to WebAssembly, installs the extension into Zed without disturbing existing extensions, and verifies manifests/queries.
 
-## Quick install (Linux)
+## Quick install
+
+### Linux
 
 Prerequisites: `git`, `tree-sitter` CLI (and optionally `blood` to build the native `zed-blood` CLI).
 
@@ -36,6 +38,17 @@ Re-run `./install.sh` anytime to update. Useful flags:
 ./install.sh --status      # check installed version, blood.wasm, and query_files bitmask
 ./install.sh --verify      # verify extension.toml, config.toml, and language files
 ./install.sh --uninstall   # cleanly remove the Blood extension from Zed
+```
+
+### Windows (PowerShell, best-effort)
+
+Works in Windows PowerShell 5.1 and PowerShell 7+. Uses `zed-blood.exe` when `blood` is installed and builds cleanly, otherwise falls back to pure PowerShell (requiring `git` + `tree-sitter`/`npx` to compile `blood.wasm`, or pass `-GrammarWasm`).
+
+```powershell
+.\install.ps1
+.\install.ps1 -Status
+.\install.ps1 -Verify
+.\install.ps1 -Uninstall
 ```
 
 ### Or install as a Zed Dev Extension

@@ -158,6 +158,43 @@ class TestArchitectureGates(unittest.TestCase):
         self.assertIsInstance(tasks, list)
         self.assertGreaterEqual(len(tasks), 2)
 
+    def test_windows_powershell_installer_invariants(self) -> None:
+        ps1_path = ROOT / "install.ps1"
+        self.assertTrue(ps1_path.is_file(), "install.ps1 missing")
+        raw_bytes = ps1_path.read_bytes()
+        self.assertFalse(raw_bytes.startswith(b"\xef\xbb\xbf"), "install.ps1 must not have a UTF-8 BOM")
+        text = raw_bytes.decode("utf-8")
+
+        # PowerShell 5.1 compatibility: forbid PS 6+/7+ only idioms
+        self.assertNotIn("-AsHashtable", text, "Avoid PS 6+ -AsHashtable for PS 5.1 compatibility")
+        self.assertNotIn("??", text, "Avoid PS 7+ null-coalescing ?? for PS 5.1 compatibility")
+        self.assertIn("UTF8Encoding($false)", text, "Must write index.json as UTF-8 without BOM")
+        self.assertIn("ConvertTo-Json -Depth 16", text, "Must pass explicit -Depth to ConvertTo-Json")
+
+        # Required CLI switches present
+        for flag in ("-Uninstall", "-Status", "-Verify", "-ZedDir", "-GrammarWasm", "-Dev", "-Standard"):
+            self.assertIn(flag, text, f"install.ps1 missing expected flag {flag}")
+
+        # Query bitmask table in install.ps1 stays in sync with src/meta.blood
+        meta_text = (SRC_DIR / "meta.blood").read_text(encoding="utf-8")
+        expected_bits = {
+            "highlights.scm": 1, "brackets.scm": 2, "outline.scm": 4, "indents.scm": 8,
+            "injections.scm": 16, "overrides.scm": 32, "redactions.scm": 64,
+            "runnables.scm": 128, "debugger.scm": 256, "textobjects.scm": 512,
+        }
+        for name, bit in expected_bits.items():
+            self.assertRegex(
+                text,
+                rf'"{re.escape(name)}"\s*=\s*{bit}\b',
+                f"install.ps1 query bit mismatch for {name}",
+            )
+            self.assertIn(f"= {bit}", meta_text)
+
+        # Balanced braces outside strings/comments (basic structural sanity check)
+        stripped = re.sub(r'#[^\n]*', "", re.sub(r'"[^"\n]*"|\'[^\'\n]*\'', "", text))
+        self.assertEqual(stripped.count("{"), stripped.count("}"), "Unbalanced braces in install.ps1")
+        self.assertEqual(stripped.count("("), stripped.count(")"), "Unbalanced parens in install.ps1")
+
 
 if __name__ == "__main__":
     unittest.main()

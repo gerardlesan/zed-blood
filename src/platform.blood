@@ -40,11 +40,24 @@ pub fn resolve_zed_extensions_dir(override_dir: Option<str>) -> str needs { std.
 /// Resolves a writable cache directory for building `tree-sitter-blood`.
 pub fn resolve_cache_dir() -> str needs { std.sys.Env } {
     let flavor = std.path.host_flavor()
-    if std.sys.Env.var_non_empty("XDG_CACHE_HOME") is .Some(xdg) {
-        return std.path.join_in(flavor, xdg, "zed-blood")
+    match std.os.target() {
+        .Windows => {
+            if std.sys.Env.var_non_empty("LOCALAPPDATA") is .Some(local) {
+                return std.path.join_in(flavor, local, "zed-blood")
+            }
+            if std.sys.Env.var_non_empty("TEMP") is .Some(tmp) {
+                return std.path.join_in(flavor, tmp, "zed-blood-cache")
+            }
+            "zed-blood-cache"
+        }
+        _ => {
+            if std.sys.Env.var_non_empty("XDG_CACHE_HOME") is .Some(xdg) {
+                return std.path.join_in(flavor, xdg, "zed-blood")
+            }
+            if std.sys.Env.var_non_empty("HOME") is .Some(home) {
+                return std.path.join_in(flavor, home, ".cache/zed-blood")
+            }
+            "/tmp/zed-blood-cache"
+        }
     }
-    if std.sys.Env.var_non_empty("HOME") is .Some(home) {
-        return std.path.join_in(flavor, home, ".cache/zed-blood")
-    }
-    "/tmp/zed-blood-cache"
 }
