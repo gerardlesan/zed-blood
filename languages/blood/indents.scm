@@ -1,18 +1,10 @@
-(block) @indent
-(parameters) @indent
-(type_parameters) @indent
-(type_arguments) @indent
-(list_expr) @indent
-(match_expr) @indent
-(struct_item) @indent
-(enum_item) @indent
-(trait_item) @indent
-(impl_item) @indent
-(service_item) @indent
-(layer_item) @indent
-(construct_expr) @indent
-(manifest_item) @indent
+; Bracketed constructs indent their contents until their matching closer (@end),
+; so single-line `(1, 2)` or `{ x: 1 }` never outdents the following line.
+(_ "{" "}" @end) @indent
+(_ "[" "]" @end) @indent
+(_ "(" ")" @end) @indent
+(type_parameters "<" ">" @end) @indent
+(type_arguments "<" ">" @end) @indent
 
-("}" @outdent)
-("]" @outdent)
-(")" @outdent)
+; Multi-line binary expression continuations (e.g. `&&` / `||` / `??` chains).
+(binary_expr) @indent

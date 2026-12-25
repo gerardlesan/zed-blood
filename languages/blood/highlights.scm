@@ -15,6 +15,7 @@
 (bytes_string) @string
 (c_string) @string
 (char) @string
+(test_item name: (string) @string.special)
 (escape_sequence) @string.escape
 (string_dollar) @string.escape
 (interpolation_name) @string.special
@@ -25,6 +26,8 @@
 (path_segment name: (identifier) @variable)
 (raw_identifier) @variable
 (loop_state name: [(identifier) (raw_identifier)] @variable)
+((identifier) @variable.special
+  (#eq? @variable.special "_"))
 
 ;;; Numbers and booleans
 (number) @number
@@ -111,6 +114,7 @@
 (service_item [(identifier) (raw_identifier)] @type)
 (layer_item [(identifier) (raw_identifier)] @type)
 (bundle_item [(identifier) (raw_identifier)] @type)
+(namespace_item [(identifier) (raw_identifier)] @type)
 
 ;;; Constants
 (const_item [(identifier) (raw_identifier)] @constant)
@@ -123,6 +127,7 @@
 (path (path_segment) (path_segment name: [(identifier) (raw_identifier)] @property))
 (member_expr property: [(identifier) (raw_identifier)] @property)
 (applied_member_expr property: [(identifier) (raw_identifier)] @property)
+(tuple_index) @property
 (field name: [(identifier) (raw_identifier)] @property)
 (field_initializer name: [(identifier) (raw_identifier)] @property)
 (argument label: [(identifier) (raw_identifier)] @property)
@@ -244,4 +249,5 @@
 ["(" ")" "[" "]" "{" "}"] @punctuation.bracket
 (type_parameters ["<" ">"] @punctuation.bracket)
 (type_arguments ["<" ">"] @punctuation.bracket)
+(spread ".." @punctuation.special)
 ["," ";" ":" "::" "."] @punctuation.delimiter

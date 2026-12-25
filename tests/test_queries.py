@@ -159,12 +159,16 @@ class TestBloodQueries(unittest.TestCase):
         self.assertIn("string.special", captures_for_text(resolved, "$raw_tag"))
         self.assertIn("string.escape", captures_for_text(resolved, r"\n"))
 
-        # Variants, constructors, constants, raw identifiers
+        # Variants, constructors, constants, wildcards, spread, namespaces, test titles, raw identifiers
         self.assertIn("variant", captures_for_text(resolved, ".Open"))
         self.assertIn("variant", captures_for_text(resolved, "Flagged"))
         self.assertIn("constructor", captures_for_text(resolved, "Some"))
         self.assertIn("constant", captures_for_text(resolved, "MAX"))
         self.assertIn("variable", captures_for_text(resolved, "r#type"))
+        self.assertIn("variable.special", captures_for_text(resolved, "_"))
+        self.assertIn("punctuation.special", captures_for_text(resolved, ".."))
+        self.assertIn("type", captures_for_text(resolved, "showcase"))
+        self.assertIn("string.special", captures_for_text(resolved, '"showcase summarizes paid line"'))
 
     def test_edge_syntax_parity(self) -> None:
         snippet = """#!/usr/bin/env blood
@@ -183,7 +187,9 @@ pub fn run_all(buf_in: buf<u8>, vec_in: simd<f32, 4>) -> Self needs { std.tasks.
         let _ = race_ok { 1, 2 }
         let _ = with_timeout(10) { 1 }
     }
-    let _ = (b, c, msg, buf_in, vec_in)
+    let pair = (1u64, 2u64)
+    let first = pair.0
+    let _ = (b, c, msg, buf_in, vec_in, first)
     self
 }
 """
@@ -209,6 +215,8 @@ pub fn run_all(buf_in: buf<u8>, vec_in: simd<f32, 4>) -> Self needs { std.tasks.
             self.assertIn("keyword", captures_for_text(resolved, "fork"))
             self.assertIn("keyword", captures_for_text(resolved, "race_ok"))
             self.assertIn("keyword", captures_for_text(resolved, "with_timeout"))
+            self.assertIn("property", captures_for_text(resolved, "0"))
+            self.assertIn("variable.special", captures_for_text(resolved, "_"))
         finally:
             tmp_path.unlink(missing_ok=True)
 
@@ -229,6 +237,13 @@ pub fn run_all(buf_in: buf<u8>, vec_in: simd<f32, 4>) -> Self needs { std.tasks.
         self.assertEqual(rc, 0, err)
         self.assertIn("text: `subtotal`", out)
         self.assertIn("text: `AuditLog`", out)
+        self.assertIn("text: `pub`", out)
+        self.assertIn("text: `Flagged`", out)
+
+        rc, out, err = run_query(self.grammar_dir, LANG_DIR / "indents.scm", FIXTURE_SHOWCASE)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("- indent", out)
+        self.assertIn("- end", out)
 
     def test_seeded_prng_fuzz_generated_blood_modules(self) -> None:
         rng = random.Random(20261225)
