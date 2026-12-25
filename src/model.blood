@@ -1,0 +1,103 @@
+namespace zed_blood.model
+
+@derive(Copy, Eq, Show)
+pub enum InstallMode {
+    Dev
+    Standard
+}
+
+@derive(Copy, Eq, Show)
+pub struct QueryMask {
+    pub bits: u64
+}
+
+pub fn QueryMask.empty() -> QueryMask {
+    QueryMask { bits: 0 }
+}
+
+pub fn QueryMask.with_bit(m: QueryMask, bit: u64) -> QueryMask {
+    QueryMask { bits: m.bits | bit }
+}
+
+pub fn QueryMask.has(m: QueryMask, bit: u64) -> bool {
+    (m.bits & bit) == bit
+}
+
+@derive(Eq, Show)
+pub struct ExtensionManifest {
+    pub id: str
+    pub name: str
+    pub version: str
+    pub schema_version: u64
+    pub description: str
+    pub repository: str
+    pub authors: Vec<str>
+    pub grammar_name: str
+    pub grammar_repo: str
+    pub grammar_rev: str
+}
+
+@derive(Eq, Show)
+pub struct InstallStatus {
+    pub installed: bool
+    pub dev: bool
+    pub version: str
+    pub grammar_wasm_present: bool
+    pub query_files_bits: u64
+    pub install_dir: str
+}
+
+@derive(Eq, Show)
+pub struct VerifyIssue {
+    pub path: str
+    pub message: str
+}
+
+@derive(Eq, Show)
+pub struct VerifyReport {
+    pub ok: bool
+    pub query_mask: QueryMask
+    pub issues: Vec<VerifyIssue>
+}
+
+@derive(Eq, Show)
+pub enum CliCommand {
+    Install {
+        source_dir: str
+        zed_dir: Option<str>
+        grammar_wasm: Option<str>
+        mode: InstallMode
+    }
+    Uninstall {
+        zed_dir: Option<str>
+    }
+    Status {
+        zed_dir: Option<str>
+    }
+    Verify {
+        source_dir: str
+    }
+    Version
+    Help
+}
+
+@derive(Eq, Show)
+pub enum ZedBloodError {
+    InvalidArgument { detail: str }
+    InvalidManifest { detail: str }
+    InvalidIndex { detail: str }
+    MissingFile { path: str }
+    CommandFailed { program: str, detail: str }
+    Io { path: str, detail: str }
+}
+
+pub fn ZedBloodError.format(e: ZedBloodError) -> str {
+    match e {
+        .InvalidArgument { detail } => "invalid argument: $detail"
+        .InvalidManifest { detail } => "invalid manifest: $detail"
+        .InvalidIndex { detail } => "invalid Zed index.json: $detail"
+        .MissingFile { path } => "missing required file: $path"
+        .CommandFailed { program, detail } => "command '$program' failed: $detail"
+        .Io { path, detail } => "io error at '$path': $detail"
+    }
+}

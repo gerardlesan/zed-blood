@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Executable architecture, DAG, line-budget, version-sync, and config gates for zed-blood."""
+from __future__ import annotations
+
+import json
+import re
+import tomllib
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC_DIR = ROOT / "src"
+LANG_DIR = ROOT / "languages" / "blood"
+
+LAYER_RANK = {
+    "meta": 0,
+    "model": 1,
+    "core": 2,
+    "platform": 3,
+    "adapters": 4,
+    "cli": 5,
+}
+
+MAX_PROD_LINES = 800
+MAX_FN_LINES = 250
+
+NAMESPACE_RE = re.compile(r"^\s*namespace\s+zed_blood\.([a-z_]+)\s*$", re.MULTILINE)
+QUALIFIED_REF_RE = re.compile(r"\bzed_blood\.([a-z_]+)\.")
+FN_START_RE = re.compile(r"^\s*(?:pub\s+|priv\s+)?fn\s+([A-Za-z0-9_.]+)")
+TEST_START_RE = re.compile(r'^\s*(?:test|prop)\s+"')
+VAGUE_SUPPRESSION_RE = re.compile(
+    r"//.*\b(?:lint|allow|suppress|ignore)\b.*\b(?:temporary|temp|quick|small|todo|hack|fixme)\b",
+    re.IGNORECASE,
+)
+
+
+def strip_test_blocks(source: str) -> str:
+    """Return production source lines with top-level test/prop blocks omitted."""
+    out: list[str] = []
+    in_test = False
+    depth = 0
+    for line in source.splitlines():
+        if not in_test and TEST_START_RE.match(line):
+            in_test = True
+            depth = line.count("{") - line.count("}")
+            if depth <= 0 and "{" in line:
+                in_test = False
+            continue
+        if in_test:
+            depth += line.count("{") - line.count("}")
+            if depth <= 0:
+                in_test = False
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
+class TestArchitectureGates(unittest.TestCase):
+    def test_acyclic_layer_dag(self) -> None:
+        files = sorted(SRC_DIR.glob("*.blood"))
+        self.assertEqual(
+            {p.stem for p in files},
+            set(LAYER_RANK.keys()),
+            "Unexpected or missing top-level module in src/",
+        )
+        for path in files:
+            text = path.read_text(encoding="utf-8")
+            m = NAMESPACE_RE.search(text)
+            self.assertIsNotNone(m, f"{path.name} missing `namespace zed_blood.<layer>`")
+            layer = m.group(1)
+            self.assertEqual(layer, path.stem, f"{path.name} namespace does not match filename")
+            my_rank = LAYER_RANK[layer]
+
+            prod = strip_test_blocks(text)
+            for ref in sorted(set(QUALIFIED_REF_RE.findall(prod))):
+                self.assertIn(ref, LAYER_RANK, f"{path.name} references unknown layer '{ref}'")
+                self.assertLess(
+                    LAYER_RANK[ref],
+                    my_rank,
+                    f"DAG violation: {path.name} (rank {my_rank}) references zed_blood.{ref} (rank {LAYER_RANK[ref]})",
+                )
+
+    def test_core_is_pure_no_io_or_os(self) -> None:
+        core_prod = strip_test_blocks((SRC_DIR / "core.blood").read_text(encoding="utf-8"))
+        self.assertNotIn("std.sys.", core_prod, "core.blood must not depend on std.sys.* IO services")
+        self.assertNotIn("std.os.", core_prod, "core.blood must not depend on std.os.*")
+
+    def test_os_conditionals_isolated_to_platform(self) -> None:
+        for path in sorted(SRC_DIR.glob("*.blood")):
+            prod = strip_test_blocks(path.read_text(encoding="utf-8"))
+            if path.stem != "platform":
+                self.assertNotIn(
+                    "std.os.target",
+                    prod,
+                    f"OS target dispatch belongs only in src/platform.blood, found in {path.name}",
+                )
+
+    def test_production_line_and_function_caps(self) -> None:
+        for path in sorted(SRC_DIR.glob("*.blood")):
+            prod = strip_test_blocks(path.read_text(encoding="utf-8"))
+            lines = prod.splitlines()
+            self.assertLessEqual(
+                len(lines),
+                MAX_PROD_LINES,
+                f"{path.name} exceeds {MAX_PROD_LINES} production lines ({len(lines)})",
+            )
+            fn_name: str | None = None
+            fn_lines = 0
+            depth = 0
+            for line in lines:
+                if fn_name is None:
+                    fm = FN_START_RE.match(line)
+                    if fm:
+                        fn_name = fm.group(1)
+                        fn_lines = 1
+                        depth = line.count("{") - line.count("}")
+                        if depth <= 0 and "{" in line:
+                            fn_name = None
+                else:
+                    fn_lines += 1
+                    depth += line.count("{") - line.count("}")
+                    if depth <= 0:
+                        self.assertLessEqual(
+                            fn_lines,
+                            MAX_FN_LINES,
+                            f"{path.name}:{fn_name} exceeds {MAX_FN_LINES} lines ({fn_lines})",
+                        )
+                        fn_name = None
+
+    def test_no_vague_lint_suppressions(self) -> None:
+        for path in sorted(SRC_DIR.glob("*.blood")):
+            text = path.read_text(encoding="utf-8")
+            self.assertIsNone(
+                VAGUE_SUPPRESSION_RE.search(text),
+                f"Vague lint suppression found in {path.name}",
+            )
+
+    def test_single_source_version_and_rev_sync(self) -> None:
+        meta_text = (SRC_DIR / "meta.blood").read_text(encoding="utf-8")
+        semver_m = re.search(r'pub const SEMVER: str = "([^"]+)"', meta_text)
+        rev_m = re.search(r'pub const GRAMMAR_REV: str = "([^"]+)"', meta_text)
+        self.assertIsNotNone(semver_m)
+        self.assertIsNotNone(rev_m)
+
+        ext = tomllib.loads((ROOT / "extension.toml").read_text(encoding="utf-8"))
+        self.assertEqual(ext["version"], semver_m.group(1))
+        self.assertEqual(ext["grammars"]["blood"]["rev"], rev_m.group(1))
+
+        pkg_text = (ROOT / "package.blood").read_text(encoding="utf-8")
+        self.assertIn(f'version: "{semver_m.group(1)}"', pkg_text)
+
+        cfg = tomllib.loads((LANG_DIR / "config.toml").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["name"], "Blood")
+        self.assertEqual(cfg["grammar"], "blood")
+        self.assertIn("blood", cfg["path_suffixes"])
+
+        tasks = json.loads((LANG_DIR / "tasks.json").read_text(encoding="utf-8"))
+        self.assertIsInstance(tasks, list)
+        self.assertGreaterEqual(len(tasks), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

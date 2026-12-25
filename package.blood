@@ -1,0 +1,7 @@
+Package {
+    name: "zed-blood"
+    version: "0.1.0"
+    src: "src"
+    entry: "zed_blood.cli.main"
+    caps: [.Env, .Fs, .Process, .Stdio]
+}

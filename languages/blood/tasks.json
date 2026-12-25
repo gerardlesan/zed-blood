@@ -1,0 +1,19 @@
+[
+  {
+    "label": "blood test \"$ZED_CUSTOM_BLOOD_TEST_NAME\"",
+    "command": "blood",
+    "args": ["test", "--exact", "$ZED_CUSTOM_BLOOD_TEST_NAME"],
+    "tags": ["blood-test"]
+  },
+  {
+    "label": "blood run",
+    "command": "blood",
+    "args": ["run"],
+    "tags": ["blood-run"]
+  },
+  {
+    "label": "blood check",
+    "command": "blood",
+    "args": ["check"]
+  }
+]

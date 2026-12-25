@@ -1,0 +1,107 @@
+namespace zed_blood.cli
+
+priv fn write_line(s: str) needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out("$s\n")?
+    } catch {
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("stdout write error: $kind")
+    }
+}
+
+priv fn print_help() needs { std.sys.Stdio } {
+    write_line("zed-blood ${zed_blood.meta.VERSION} — Blood syntax highlighting installer for Zed")
+    write_line("")
+    write_line("Usage:")
+    write_line("  zed-blood install [--source DIR] [--zed-dir DIR] [--grammar-wasm FILE] [--dev|--standard]")
+    write_line("  zed-blood uninstall [--zed-dir DIR]")
+    write_line("  zed-blood status [--zed-dir DIR]")
+    write_line("  zed-blood verify [--source DIR]")
+    write_line("  zed-blood version")
+}
+
+priv fn run(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { zed_blood.model.ZedBloodError } {
+    let cmd = zed_blood.core.parse_cli_args(args)?
+    match cmd {
+        .Help => {
+            print_help()
+            0
+        }
+        .Version => {
+            write_line("zed-blood ${zed_blood.meta.VERSION}")
+            0
+        }
+        .Verify { source_dir } => {
+            let report = zed_blood.adapters.verify_source_dir(source_dir)
+            if report.ok {
+                write_line("ok: verified extension at $source_dir (query_files=${report.query_mask.bits})")
+                0
+            } else {
+                for issue in report.issues {
+                    std.sys.Stdio.eprintln("error [${issue.path}]: ${issue.message}")
+                }
+                1
+            }
+        }
+        .Status { zed_dir } => {
+            let ext_dir = zed_blood.platform.resolve_zed_extensions_dir(zed_dir)?
+            let st = zed_blood.adapters.read_install_status(ext_dir)?
+            if st.installed {
+                let mode_str = if st.dev { "dev" } else { "standard" }
+                write_line("installed: Blood ${st.version} ($mode_str)")
+                write_line("  dir:         ${st.install_dir}")
+                write_line("  grammar:     ${if st.grammar_wasm_present { "blood.wasm present" } else { "missing" }}")
+                write_line("  query_files: ${st.query_files_bits}")
+                0
+            } else {
+                write_line("not installed in $ext_dir")
+                1
+            }
+        }
+        .Install { source_dir, zed_dir, grammar_wasm, mode } => {
+            let report = zed_blood.adapters.verify_source_dir(source_dir)
+            if !report.ok {
+                for issue in report.issues {
+                    std.sys.Stdio.eprintln("error [${issue.path}]: ${issue.message}")
+                }
+                return 1
+            }
+            let manifest_path = std.path.join_in(std.path.host_flavor(), source_dir, "extension.toml")
+            let manifest_text = try {
+                std.sys.Fs.read_text(manifest_path)?
+            } catch {
+                std.sys.IoError { kind, .. } => fail .Io { path: manifest_path, detail: "$kind" }
+                std.Malformed { at } => fail .Io { path: manifest_path, detail: "invalid UTF-8 at byte $at" }
+            }
+            let manifest = zed_blood.core.parse_extension_manifest(manifest_text)?
+            let cache_dir = zed_blood.platform.resolve_cache_dir()
+            let wasm_path = zed_blood.adapters.ensure_grammar_wasm(manifest, cache_dir, grammar_wasm)?
+            let ext_dir = zed_blood.platform.resolve_zed_extensions_dir(zed_dir)?
+            let st = zed_blood.adapters.install_extension(source_dir, ext_dir, wasm_path, mode)?
+            write_line("installed Blood ${st.version} into ${st.install_dir} (query_files=${st.query_files_bits})")
+            write_line("restart Zed (or reload extensions) to activate Blood syntax highlighting.")
+            0
+        }
+        .Uninstall { zed_dir } => {
+            let ext_dir = zed_blood.platform.resolve_zed_extensions_dir(zed_dir)?
+            let removed = zed_blood.adapters.uninstall_extension(ext_dir)?
+            if removed {
+                write_line("removed Blood extension from $ext_dir")
+            } else {
+                write_line("Blood extension was not installed in $ext_dir")
+            }
+            0
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try {
+        let args = std.os.args()
+        run(args.view_of())?
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("zed-blood: ${e.format()}")
+            1
+        }
+    }
+}

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108" color="#fff"><defs><clipPath id="c-drop"><path d="M 54 11 L 78.52 54.89 A 28 28 0 1 1 29.48 54.89 Z"/></clipPath></defs>
+<g clip-path="url(#c-drop)">
+  <rect x="20" y="10" width="68" height="31" fill="#DC1F3A"/>
+  <rect x="20" y="47" width="44" height="12" fill="currentColor"/>
+  <rect x="69" y="47" width="20" height="12" fill="#DC1F3A"/>
+  <rect x="20" y="65" width="22" height="12" fill="#DC1F3A"/>
+  <rect x="47" y="65" width="42" height="12" fill="currentColor"/>
+  <rect x="20" y="83" width="68" height="16" fill="currentColor"/>
+</g>
+</svg>

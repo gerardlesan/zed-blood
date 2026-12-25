@@ -1,0 +1,666 @@
+namespace zed_blood.core
+
+/// Computes Zed's 10-bit `query_files` bitmask from language directory file names.
+pub fn compute_query_mask(files: [str]) -> zed_blood.model.QueryMask {
+    let mask = zed_blood.model.QueryMask.empty()
+    for name in files {
+        let bit = zed_blood.meta.query_bit_for_name(name)
+        mask = mask.with_bit(bit)
+    }
+    mask
+}
+
+/// Extracts a quoted TOML string value for a simple `key = "value"` line inside a section.
+priv fn find_toml_string(text: str, section: str, key: str) -> Option<str> {
+    let active = ""
+    for raw_line in text.lines() {
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("#") {
+            continue
+        }
+        if line.starts_with("[") && line.ends_with("]") {
+            active = extract_bracket_header(line)
+            continue
+        }
+        if active != section {
+            continue
+        }
+        let eq = std.text.find(line, "=") ?? 0
+        if eq == 0 {
+            continue
+        }
+        let lhs = slice_ascii(line, 0, eq).trim()
+        if lhs != key {
+            continue
+        }
+        let rhs = slice_ascii(line, eq + 1, line.len()).trim()
+        if unquote_toml_string(rhs) is .Some(v) {
+            return .Some(v)
+        }
+    }
+    .None
+}
+
+priv fn find_toml_u64(text: str, section: str, key: str) -> Option<u64> {
+    let active = ""
+    for raw_line in text.lines() {
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("#") {
+            continue
+        }
+        if line.starts_with("[") && line.ends_with("]") {
+            active = extract_bracket_header(line)
+            continue
+        }
+        if active != section {
+            continue
+        }
+        let eq = std.text.find(line, "=") ?? 0
+        if eq == 0 {
+            continue
+        }
+        let lhs = slice_ascii(line, 0, eq).trim()
+        if lhs != key {
+            continue
+        }
+        let rhs = slice_ascii(line, eq + 1, line.len()).trim()
+        let parsed: Option<u64> = try std.num.parse_u64(rhs)
+        if parsed is .Some(n) {
+            return .Some(n)
+        }
+    }
+    .None
+}
+
+priv fn extract_bracket_header(line: str) -> str {
+    if line.len() < 2 {
+        return ""
+    }
+    slice_ascii(line, 1, line.len() - 1).trim()
+}
+
+priv fn unquote_toml_string(raw: str) -> Option<str> {
+    if raw.len() < 2 {
+        return .None
+    }
+    if !raw.starts_with("\"") || !raw.ends_with("\"") {
+        return .None
+    }
+    .Some(slice_ascii(raw, 1, raw.len() - 1))
+}
+
+priv fn slice_ascii(s: str, start: u64, end_excl: u64) -> str {
+    let out = ""
+    let bound = if end_excl <= s.len() { end_excl } else { s.len() }
+    let i = start
+    while i < bound {
+        let b = s.byte(i)
+        if b < 128 {
+            std.text.push_byte(mut out, b)
+        }
+        i += 1
+    }
+    out
+}
+
+/// Parses and validates `extension.toml` into a normalized `ExtensionManifest`.
+pub fn parse_extension_manifest(toml_text: str) -> zed_blood.model.ExtensionManifest fails { zed_blood.model.ZedBloodError } {
+    let id = find_toml_string(toml_text, "", "id") ?? ""
+    if id.is_empty() {
+        fail .InvalidManifest { detail: "missing top-level 'id'" }
+    }
+    let name = find_toml_string(toml_text, "", "name") ?? ""
+    if name.is_empty() {
+        fail .InvalidManifest { detail: "missing top-level 'name'" }
+    }
+    let version = find_toml_string(toml_text, "", "version") ?? ""
+    if version.is_empty() {
+        fail .InvalidManifest { detail: "missing top-level 'version'" }
+    }
+    let schema_version = find_toml_u64(toml_text, "", "schema_version") ?? 0
+    if schema_version == 0 {
+        fail .InvalidManifest { detail: "missing or zero 'schema_version'" }
+    }
+    let description = find_toml_string(toml_text, "", "description") ?? zed_blood.meta.EXTENSION_DESC
+    let repository = find_toml_string(toml_text, "", "repository") ?? zed_blood.meta.EXTENSION_REPO
+    let grammar_section = "grammars.${zed_blood.meta.GRAMMAR_NAME}"
+    let grammar_repo = find_toml_string(toml_text, grammar_section, "repository") ?? ""
+    let grammar_rev = find_toml_string(toml_text, grammar_section, "rev") ?? ""
+    if grammar_repo.is_empty() || grammar_rev.len() != 40 {
+        fail .InvalidManifest { detail: "invalid [grammars.blood] repository or 40-char rev" }
+    }
+    zed_blood.model.ExtensionManifest {
+        id: id
+        name: name
+        version: version
+        schema_version: schema_version
+        description: description
+        repository: repository
+        authors: ["Gerard Lesan", "Anomaly"]
+        grammar_name: zed_blood.meta.GRAMMAR_NAME
+        grammar_repo: grammar_repo
+        grammar_rev: grammar_rev
+    }
+}
+
+/// Validates `languages/blood/config.toml` content and returns any issues.
+pub fn validate_language_config(toml_text: str) -> Vec<zed_blood.model.VerifyIssue> {
+    let issues: Vec<zed_blood.model.VerifyIssue> = []
+    let lang_name = find_toml_string(toml_text, "", "name") ?? ""
+    if lang_name != zed_blood.meta.LANGUAGE_NAME {
+        issues.push(zed_blood.model.VerifyIssue {
+            path: "languages/blood/config.toml"
+            message: "expected name = \"Blood\""
+        })
+    }
+    let grammar = find_toml_string(toml_text, "", "grammar") ?? ""
+    if grammar != zed_blood.meta.GRAMMAR_NAME {
+        issues.push(zed_blood.model.VerifyIssue {
+            path: "languages/blood/config.toml"
+            message: "expected grammar = \"blood\""
+        })
+    }
+    if !toml_text.contains("\"blood\"") {
+        issues.push(zed_blood.model.VerifyIssue {
+            path: "languages/blood/config.toml"
+            message: "path_suffixes must include \"blood\""
+        })
+    }
+    if !toml_text.contains("// ") {
+        issues.push(zed_blood.model.VerifyIssue {
+            path: "languages/blood/config.toml"
+            message: "line_comments must include \"// \""
+        })
+    }
+    issues
+}
+
+priv fn json_empty_obj() -> std.json.Value {
+    let b = std.json.object()
+    std.json.ObjectBuilder.finish(move b)
+}
+
+priv fn json_empty_list() -> std.json.Value {
+    let empty: Vec<std.json.Value> = []
+    .List { items: move empty.items }
+}
+
+priv fn json_str_list(items: [str]) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for item in items {
+        out.push(.Str { value: item.clone() })
+    }
+    .List { items: move out.items }
+}
+
+priv fn obj_set(move obj: std.json.Value, key: str, move val: std.json.Value) -> std.json.Value {
+    let b = std.json.object()
+    match move obj {
+        .Object { keys, values } => {
+            let replaced = false
+            let i: u64 = 0
+            while i < keys.len() {
+                if keys[i] == key {
+                    b.push(key, val)
+                    replaced = true
+                } else {
+                    b.push(keys[i], values[i])
+                }
+                i += 1
+            }
+            if !replaced {
+                b.push(key, val)
+            }
+        }
+        _ => {
+            b.push(key, val)
+        }
+    }
+    std.json.ObjectBuilder.finish(move b)
+}
+
+priv fn obj_remove(move obj: std.json.Value, key: str) -> std.json.Value {
+    let b = std.json.object()
+    match move obj {
+        .Object { keys, values } => {
+            let i: u64 = 0
+            while i < keys.len() {
+                if keys[i] != key {
+                    b.push(keys[i], values[i])
+                }
+                i += 1
+            }
+            std.json.ObjectBuilder.finish(move b)
+        }
+        other => other
+    }
+}
+
+priv fn obj_get_or_empty(obj: std.json.Value, key: str) -> std.json.Value {
+    if obj.get_view(key) is .Some(v) {
+        if v.is_object() {
+            return v.to_owned()
+        }
+    }
+    json_empty_obj()
+}
+
+priv fn build_extension_entry(
+    m: zed_blood.model.ExtensionManifest,
+    mode: zed_blood.model.InstallMode,
+) -> std.json.Value {
+    let lib_obj = json_empty_obj()
+    lib_obj = obj_set(move lib_obj, "kind", .Null)
+    lib_obj = obj_set(move lib_obj, "version", .Null)
+
+    let grammar_def = json_empty_obj()
+    grammar_def = obj_set(move grammar_def, "repository", .Str { value: m.grammar_repo.clone() })
+    grammar_def = obj_set(move grammar_def, "rev", .Str { value: m.grammar_rev.clone() })
+    grammar_def = obj_set(move grammar_def, "path", .Null)
+
+    let grammars_obj = json_empty_obj()
+    grammars_obj = obj_set(move grammars_obj, m.grammar_name, move grammar_def)
+
+    let manifest_obj = json_empty_obj()
+    manifest_obj = obj_set(move manifest_obj, "id", .Str { value: m.id.clone() })
+    manifest_obj = obj_set(move manifest_obj, "name", .Str { value: m.name.clone() })
+    manifest_obj = obj_set(move manifest_obj, "version", .Str { value: m.version.clone() })
+    manifest_obj = obj_set(move manifest_obj, "schema_version", std.json.Value.from_u64(m.schema_version))
+    manifest_obj = obj_set(move manifest_obj, "description", .Str { value: m.description.clone() })
+    manifest_obj = obj_set(move manifest_obj, "repository", .Str { value: m.repository.clone() })
+    manifest_obj = obj_set(move manifest_obj, "authors", json_str_list(m.authors.view_of()))
+    manifest_obj = obj_set(move manifest_obj, "lib", move lib_obj)
+    manifest_obj = obj_set(move manifest_obj, "themes", json_empty_list())
+    manifest_obj = obj_set(move manifest_obj, "icon_themes", json_empty_list())
+    manifest_obj = obj_set(move manifest_obj, "languages", json_str_list([zed_blood.meta.LANGUAGE_REL_PATH]))
+    manifest_obj = obj_set(move manifest_obj, "grammars", move grammars_obj)
+    manifest_obj = obj_set(move manifest_obj, "language_servers", json_empty_obj())
+    manifest_obj = obj_set(move manifest_obj, "context_servers", json_empty_obj())
+    manifest_obj = obj_set(move manifest_obj, "slash_commands", json_empty_obj())
+    manifest_obj = obj_set(move manifest_obj, "snippets", .Null)
+    manifest_obj = obj_set(move manifest_obj, "capabilities", json_empty_list())
+
+    let is_dev = mode == .Dev
+    let entry = json_empty_obj()
+    entry = obj_set(move entry, "manifest", move manifest_obj)
+    entry = obj_set(move entry, "dev", .Bool { value: is_dev })
+    entry
+}
+
+priv fn build_language_entry(
+    m: zed_blood.model.ExtensionManifest,
+    mask: zed_blood.model.QueryMask,
+) -> std.json.Value {
+    let matcher = json_empty_obj()
+    matcher = obj_set(move matcher, "path_suffixes", json_str_list(["blood"]))
+    matcher = obj_set(move matcher, "first_line_pattern", .Null)
+    matcher = obj_set(move matcher, "modeline_aliases", json_empty_list())
+
+    let entry = json_empty_obj()
+    entry = obj_set(move entry, "extension", .Str { value: m.id.clone() })
+    entry = obj_set(move entry, "path", .Str { value: zed_blood.meta.LANGUAGE_REL_PATH })
+    entry = obj_set(move entry, "matcher", move matcher)
+    entry = obj_set(move entry, "hidden", .Bool { value: false })
+    entry = obj_set(move entry, "grammar", .Str { value: m.grammar_name.clone() })
+    entry = obj_set(move entry, "query_files", std.json.Value.from_u64(mask.bits))
+    entry
+}
+
+/// Inserts or updates Blood's extension and language records in Zed's `index.json`.
+pub fn patch_zed_index(
+    existing_json: str,
+    manifest: zed_blood.model.ExtensionManifest,
+    mask: zed_blood.model.QueryMask,
+    mode: zed_blood.model.InstallMode,
+) -> str fails { zed_blood.model.ZedBloodError } {
+    let root = if existing_json.trim().is_empty() {
+        let fresh = json_empty_obj()
+        fresh = obj_set(move fresh, "extensions", json_empty_obj())
+        fresh = obj_set(move fresh, "themes", json_empty_obj())
+        fresh = obj_set(move fresh, "icon_themes", json_empty_obj())
+        fresh = obj_set(move fresh, "languages", json_empty_obj())
+        fresh
+    } else {
+        try {
+            let parsed = std.json.Value.parse(existing_json)?
+            if !parsed.is_object() {
+                fail zed_blood.model.ZedBloodError.InvalidIndex { detail: "top-level JSON must be an object" }
+            }
+            parsed
+        } catch {
+            std.json.Bad { .. } => fail .InvalidIndex { detail: "failed to parse existing index.json" }
+            _ => ?
+        }
+    }
+
+    let exts = obj_get_or_empty(root, "extensions")
+    exts = obj_set(move exts, manifest.id, build_extension_entry(manifest, mode))
+
+    let langs = obj_get_or_empty(root, "languages")
+    langs = obj_set(move langs, zed_blood.meta.LANGUAGE_NAME, build_language_entry(manifest, mask))
+
+    let themes = obj_get_or_empty(root, "themes")
+    let icon_themes = obj_get_or_empty(root, "icon_themes")
+
+    root = obj_set(move root, "extensions", move exts)
+    root = obj_set(move root, "themes", move themes)
+    root = obj_set(move root, "icon_themes", move icon_themes)
+    root = obj_set(move root, "languages", move langs)
+
+    let compact = root.encode()
+    try {
+        let pretty = std.json.format_pretty(compact)?
+        "$pretty\n"
+    } catch {
+        std.json.Bad { .. } => "$compact\n"
+    }
+}
+
+/// Removes Blood's extension and language records from Zed's `index.json`.
+pub fn remove_from_zed_index(
+    existing_json: str,
+    ext_id: str,
+    lang_name: str,
+) -> str fails { zed_blood.model.ZedBloodError } {
+    if existing_json.trim().is_empty() {
+        return "{}\n"
+    }
+    let root = try {
+        let parsed = std.json.Value.parse(existing_json)?
+        if !parsed.is_object() {
+            fail zed_blood.model.ZedBloodError.InvalidIndex { detail: "top-level JSON must be an object" }
+        }
+        parsed
+    } catch {
+        std.json.Bad { .. } => fail .InvalidIndex { detail: "failed to parse existing index.json" }
+        _ => ?
+    }
+
+    let exts = obj_get_or_empty(root, "extensions")
+    exts = obj_remove(move exts, ext_id)
+    let langs = obj_get_or_empty(root, "languages")
+    langs = obj_remove(move langs, lang_name)
+    root = obj_set(move root, "extensions", move exts)
+    root = obj_set(move root, "languages", move langs)
+
+    let compact = root.encode()
+    try {
+        let pretty = std.json.format_pretty(compact)?
+        "$pretty\n"
+    } catch {
+        std.json.Bad { .. } => "$compact\n"
+    }
+}
+
+/// Reads Blood's status from Zed's `index.json` content without touching disk.
+pub fn inspect_zed_index(
+    index_json: str,
+    install_dir: str,
+    grammar_wasm_present: bool,
+) -> zed_blood.model.InstallStatus fails { zed_blood.model.ZedBloodError } {
+    if index_json.trim().is_empty() {
+        return zed_blood.model.InstallStatus {
+            installed: false
+            dev: false
+            version: ""
+            grammar_wasm_present: grammar_wasm_present
+            query_files_bits: 0
+            install_dir: install_dir.clone()
+        }
+    }
+    let root = try {
+        std.json.Value.parse(index_json)?
+    } catch {
+        std.json.Bad { .. } => fail .InvalidIndex { detail: "failed to parse index.json" }
+    }
+    let installed = false
+    let dev = false
+    let version = ""
+    if root.get_view("extensions") is .Some(exts) {
+        if exts.get_view(zed_blood.meta.EXTENSION_ID) is .Some(ext) {
+            installed = true
+            if ext.get_view("dev") is .Some(d) {
+                dev = d.as_bool() ?? false
+            }
+            if ext.get_view("manifest") is .Some(mf) {
+                if mf.get_view("version") is .Some(v) {
+                    version = v.as_str() ?? ""
+                }
+            }
+        }
+    }
+    let query_bits: u64 = 0
+    if root.get_view("languages") is .Some(langs) {
+        if langs.get_view(zed_blood.meta.LANGUAGE_NAME) is .Some(lang) {
+            if lang.get_view("query_files") is .Some(qf) {
+                query_bits = qf.as_u64() ?? 0
+            }
+        }
+    }
+    zed_blood.model.InstallStatus {
+        installed: installed
+        dev: dev
+        version: version
+        grammar_wasm_present: grammar_wasm_present
+        query_files_bits: query_bits
+        install_dir: install_dir.clone()
+    }
+}
+
+/// Parses CLI arguments into a typed `CliCommand`.
+pub fn parse_cli_args(args: [str]) -> zed_blood.model.CliCommand fails { zed_blood.model.ZedBloodError } {
+    if args.len() == 0 {
+        return .Help
+    }
+    let cmd = args[0]
+    match cmd {
+        "help" | "-h" | "--help" => .Help
+        "version" | "-v" | "--version" => .Version
+        "install" => parse_install_args(args)?
+        "uninstall" => parse_zed_dir_command(args, true)?
+        "status" => parse_zed_dir_command(args, false)?
+        "verify" => parse_verify_args(args)?
+        other => fail .InvalidArgument { detail: "unknown command '$other' (expected install, uninstall, status, verify, version)" }
+    }
+}
+
+priv fn parse_install_args(args: [str]) -> zed_blood.model.CliCommand fails { zed_blood.model.ZedBloodError } {
+    let source_dir = "."
+    let zed_dir: Option<str> = .None
+    let grammar_wasm: Option<str> = .None
+    let mode = zed_blood.model.InstallMode.Dev
+    let i: u64 = 1
+    while i < args.len() {
+        let arg = args[i]
+        match arg {
+            "--source" => {
+                i += 1
+                if i >= args.len() { fail .InvalidArgument { detail: "--source requires a directory path" } }
+                source_dir = args[i].clone()
+            }
+            "--zed-dir" => {
+                i += 1
+                if i >= args.len() { fail .InvalidArgument { detail: "--zed-dir requires a directory path" } }
+                zed_dir = .Some(args[i].clone())
+            }
+            "--grammar-wasm" => {
+                i += 1
+                if i >= args.len() { fail .InvalidArgument { detail: "--grammar-wasm requires a .wasm file path" } }
+                grammar_wasm = .Some(args[i].clone())
+            }
+            "--dev" => { mode = .Dev }
+            "--standard" => { mode = .Standard }
+            other => fail .InvalidArgument { detail: "unknown install flag '$other'" }
+        }
+        i += 1
+    }
+    .Install {
+        source_dir: source_dir
+        zed_dir: zed_dir
+        grammar_wasm: grammar_wasm
+        mode: mode
+    }
+}
+
+priv fn parse_zed_dir_command(args: [str], is_uninstall: bool) -> zed_blood.model.CliCommand fails { zed_blood.model.ZedBloodError } {
+    let zed_dir: Option<str> = .None
+    let i: u64 = 1
+    while i < args.len() {
+        if args[i] == "--zed-dir" {
+            i += 1
+            if i >= args.len() { fail .InvalidArgument { detail: "--zed-dir requires a directory path" } }
+            zed_dir = .Some(args[i].clone())
+        } else {
+            fail .InvalidArgument { detail: "unknown flag '${args[i]}'" }
+        }
+        i += 1
+    }
+    if is_uninstall {
+        .Uninstall { zed_dir: zed_dir }
+    } else {
+        .Status { zed_dir: zed_dir }
+    }
+}
+
+priv fn parse_verify_args(args: [str]) -> zed_blood.model.CliCommand fails { zed_blood.model.ZedBloodError } {
+    let source_dir = "."
+    let i: u64 = 1
+    while i < args.len() {
+        if args[i] == "--source" {
+            i += 1
+            if i >= args.len() { fail .InvalidArgument { detail: "--source requires a directory path" } }
+            source_dir = args[i].clone()
+        } else {
+            fail .InvalidArgument { detail: "unknown verify flag '${args[i]}'" }
+        }
+        i += 1
+    }
+    .Verify { source_dir: source_dir }
+}
+
+@overflow(wrap)
+priv fn xorshift64(state: u64) -> u64 {
+    let x = state
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    x
+}
+
+test "query mask matches Zed 10-bit schema" {
+    let m = compute_query_mask([
+        "config.toml",
+        "highlights.scm",
+        "brackets.scm",
+        "indents.scm",
+        "outline.scm",
+        "overrides.scm",
+        "runnables.scm",
+        "textobjects.scm",
+        "tasks.json",
+    ])
+    // 1 + 2 + 4 + 8 + 32 + 128 + 512 = 687
+    assert m.bits == 687
+    assert m.has(zed_blood.meta.BIT_HIGHLIGHTS)
+    assert m.has(zed_blood.meta.BIT_TEXTOBJECTS)
+    assert !m.has(zed_blood.meta.BIT_INJECTIONS)
+}
+
+test "manifest parser validates required fields and rejects bad rev" {
+    let good = """
+    id = "blood"
+    name = "Blood"
+    version = "0.1.0"
+    schema_version = 1
+    description = "Blood support"
+    repository = "https://github.com/gerardlesan/zed-blood"
+
+    [grammars.blood]
+    repository = "https://github.com/anomalyco/tree-sitter-blood"
+    rev = "53868306130cb4039580b2d12bf9d57684f93ab8"
+    """
+    let m = parse_extension_manifest(good)?
+    assert m.id == "blood"
+    assert m.version == "0.1.0"
+    assert m.schema_version == 1
+
+    let bad = "id = \"blood\"\nname = \"Blood\"\nversion = \"0.1.0\"\nschema_version = 1\n[grammars.blood]\nrepository = \"x\"\nrev = \"short\"\n"
+    assert (try parse_extension_manifest(bad)).is_err()
+}
+
+test "seeded PRNG property: index.json patch/inspect/remove round-trip preserves peers" {
+    let manifest = zed_blood.model.ExtensionManifest {
+        id: "blood"
+        name: "Blood"
+        version: "0.1.0"
+        schema_version: 1
+        description: "Blood support"
+        repository: "https://github.com/gerardlesan/zed-blood"
+        authors: ["Gerard Lesan"]
+        grammar_name: "blood"
+        grammar_repo: "https://github.com/anomalyco/tree-sitter-blood"
+        grammar_rev: "53868306130cb4039580b2d12bf9d57684f93ab8"
+    }
+    let query_names = [
+        "highlights.scm", "brackets.scm", "outline.scm", "indents.scm",
+        "injections.scm", "overrides.scm", "redactions.scm", "runnables.scm",
+        "debugger.scm", "textobjects.scm",
+    ]
+    let rng: u64 = 0x9E3779B97F4A7C15
+    for iter in 0..32 {
+        rng = xorshift64(rng)
+        let subset: Vec<str> = []
+        let expected_bits: u64 = 0
+        for idx in 0..query_names.len() {
+            if ((rng >> idx) & 1) == 1 {
+                subset.push(query_names[idx].clone())
+                expected_bits = expected_bits | zed_blood.meta.query_bit_for_name(query_names[idx])
+            }
+        }
+        let mask = compute_query_mask(subset.view_of())
+        assert mask.bits == expected_bits
+
+        let peer = "peer_$iter"
+        let seed_json = "{\"extensions\":{\"$peer\":{\"dev\":false}},\"themes\":{},\"icon_themes\":{},\"languages\":{\"PeerLang\":{\"extension\":\"$peer\"}}}"
+        let mode = if (iter % 2) == 0 { zed_blood.model.InstallMode.Dev } else { zed_blood.model.InstallMode.Standard }
+        let patched = patch_zed_index(seed_json, manifest, mask, mode)?
+        let patched_again = patch_zed_index(patched, manifest, mask, mode)?
+        assert patched == patched_again
+
+        let st = inspect_zed_index(patched, "/zed/installed/blood", true)?
+        assert st.installed
+        assert st.dev == (mode == .Dev)
+        assert st.version == "0.1.0"
+        assert st.query_files_bits == expected_bits
+
+        let removed = remove_from_zed_index(patched, "blood", "Blood")?
+        let st_after = inspect_zed_index(removed, "/zed/installed/blood", false)?
+        assert !st_after.installed
+        assert removed.contains(peer)
+        assert removed.contains("PeerLang")
+    }
+}
+
+test "malformed index.json and CLI arguments fail cleanly without trapping" {
+    let manifest = zed_blood.model.ExtensionManifest {
+        id: "blood"
+        name: "Blood"
+        version: "0.1.0"
+        schema_version: 1
+        description: "Blood"
+        repository: "https://example.com"
+        authors: []
+        grammar_name: "blood"
+        grammar_repo: "https://example.com/ts"
+        grammar_rev: "53868306130cb4039580b2d12bf9d57684f93ab8"
+    }
+    let bad_inputs = ["{broken", "[]", "42", "\"text\""]
+    for bad in bad_inputs {
+        assert (try patch_zed_index(bad, manifest, zed_blood.model.QueryMask.empty(), .Dev)).is_err()
+        assert (try remove_from_zed_index(bad, "blood", "Blood")).is_err()
+    }
+    assert (try parse_cli_args(["bogus"])).is_err()
+    assert (try parse_cli_args(["install", "--zed-dir"])).is_err()
+    assert (try parse_cli_args(["install", "--unknown"])).is_err()
+    assert parse_cli_args(["--version"])? == .Version
+}

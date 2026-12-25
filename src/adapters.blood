@@ -1,0 +1,308 @@
+namespace zed_blood.adapters
+
+priv fn join_path(base: str, child: str) -> str {
+    std.path.join_in(std.path.host_flavor(), base, child)
+}
+
+priv fn read_text_or_err(path: str) -> str needs { std.sys.Fs } fails { zed_blood.model.ZedBloodError } {
+    try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail .Io { path: path.clone(), detail: "$kind" }
+        std.Malformed { at } => fail .Io { path: path.clone(), detail: "invalid UTF-8 at byte $at" }
+    }
+}
+
+priv fn write_text_or_err(path: str, text: str) needs { std.sys.Fs } fails { zed_blood.model.ZedBloodError } {
+    try {
+        std.sys.write_text(path, text)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail .Io { path: path.clone(), detail: "$kind" }
+    }
+}
+
+priv fn make_dir_or_err(path: str) needs { std.sys.Fs } fails { zed_blood.model.ZedBloodError } {
+    try {
+        std.sys.Fs.make_dir_all(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail .Io { path: path.clone(), detail: "$kind" }
+    }
+}
+
+priv fn exists_or_false(path: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.exists(path)).unwrap_or(false)
+}
+
+priv fn run_cmd(program: str, args: [str], cwd: Option<str>) -> str needs { std.sys.Process } fails { zed_blood.model.ZedBloodError } {
+    let cmd = std.sys.command(program)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    if cwd is .Some(dir) {
+        std.sys.in_dir(mut cmd, dir)
+    }
+    try {
+        let out = std.sys.Process.run(cmd)?
+        out.stdout
+    } catch {
+        std.sys.IoError { kind, .. } => fail .CommandFailed { program: program.clone(), detail: "$kind" }
+        std.sys.Nonzero { output } => {
+            let detail = if !output.stderr.trim().is_empty() {
+                output.stderr.trim()
+            } else {
+                output.stdout.trim()
+            }
+            fail .CommandFailed { program: program.clone(), detail: detail }
+        }
+    }
+}
+
+/// Validates extension files, manifest, language config, and query completeness on disk.
+pub fn verify_source_dir(source_dir: str) -> zed_blood.model.VerifyReport needs { std.sys.Fs } {
+    let issues: Vec<zed_blood.model.VerifyIssue> = []
+    let manifest_path = join_path(source_dir, "extension.toml")
+    if !exists_or_false(manifest_path) {
+        issues.push(zed_blood.model.VerifyIssue {
+            path: manifest_path
+            message: "extension.toml not found"
+        })
+    } else {
+        try {
+            let text = read_text_or_err(manifest_path)?
+            let _m = zed_blood.core.parse_extension_manifest(text)?
+        } catch {
+            e => issues.push(zed_blood.model.VerifyIssue {
+                path: manifest_path
+                message: e.format()
+            })
+        }
+    }
+
+    let lang_dir = join_path(source_dir, zed_blood.meta.LANGUAGE_REL_PATH)
+    let present: Vec<str> = []
+    for file_name in zed_blood.meta.expected_language_files() {
+        let p = join_path(lang_dir, file_name)
+        if !exists_or_false(p) {
+            issues.push(zed_blood.model.VerifyIssue {
+                path: p
+                message: "missing expected language file"
+            })
+        } else {
+            present.push(file_name.clone())
+        }
+    }
+
+    let cfg_path = join_path(lang_dir, "config.toml")
+    if exists_or_false(cfg_path) {
+        try {
+            let cfg_text = read_text_or_err(cfg_path)?
+            for issue in move zed_blood.core.validate_language_config(cfg_text) {
+                issues.push(move issue)
+            }
+        } catch {
+            e => issues.push(zed_blood.model.VerifyIssue {
+                path: cfg_path
+                message: e.format()
+            })
+        }
+    }
+
+    let mask = zed_blood.core.compute_query_mask(present.view_of())
+    if !mask.has(zed_blood.meta.BIT_HIGHLIGHTS) {
+        issues.push(zed_blood.model.VerifyIssue {
+            path: join_path(lang_dir, "highlights.scm")
+            message: "highlights.scm bit missing from query mask"
+        })
+    }
+    let ok = issues.is_empty()
+    zed_blood.model.VerifyReport {
+        ok: ok
+        query_mask: mask
+        issues: move issues
+    }
+}
+
+/// Ensures `blood.wasm` is compiled for the pinned grammar commit using `git` + `tree-sitter`.
+pub fn ensure_grammar_wasm(
+    manifest: zed_blood.model.ExtensionManifest,
+    cache_dir: str,
+    explicit_wasm: Option<str>,
+) -> str needs { std.sys.Fs, std.sys.Process } fails { zed_blood.model.ZedBloodError } {
+    if explicit_wasm is .Some(wasm_path) {
+        if !exists_or_false(wasm_path) {
+            fail .MissingFile { path: wasm_path.clone() }
+        }
+        return wasm_path.clone()
+    }
+    let build_root = join_path(cache_dir, "grammar-${manifest.grammar_rev}")
+    let cached_wasm = join_path(build_root, "${manifest.grammar_name}.wasm")
+    if exists_or_false(cached_wasm) {
+        return cached_wasm
+    }
+    make_dir_or_err(build_root)?
+    let repo_dir = join_path(build_root, "src")
+    if !exists_or_false(repo_dir) {
+        let _ = run_cmd("git", ["clone", "--depth", "1", manifest.grammar_repo.clone(), repo_dir.clone()], .None)?
+    }
+    let _ = run_cmd("git", ["-C", repo_dir.clone(), "fetch", "--depth", "1", "origin", manifest.grammar_rev.clone()], .None)?
+    let _ = run_cmd("git", ["-C", repo_dir.clone(), "checkout", "--force", manifest.grammar_rev.clone()], .None)?
+    let _ = run_cmd("tree-sitter", ["build", "--wasm", "-o", cached_wasm.clone()], .Some(repo_dir))?
+    if !exists_or_false(cached_wasm) {
+        fail .MissingFile { path: cached_wasm }
+    }
+    cached_wasm
+}
+
+/// Installs the extension files, grammar WASM, and `index.json` entry into Zed.
+pub fn install_extension(
+    source_dir: str,
+    zed_ext_dir: str,
+    grammar_wasm_path: str,
+    mode: zed_blood.model.InstallMode,
+) -> zed_blood.model.InstallStatus needs { std.sys.Fs } fails { zed_blood.model.ZedBloodError } {
+    let manifest_src = join_path(source_dir, "extension.toml")
+    let manifest_text = read_text_or_err(manifest_src)?
+    let manifest = zed_blood.core.parse_extension_manifest(manifest_text)?
+
+    if !exists_or_false(grammar_wasm_path) {
+        fail .MissingFile { path: grammar_wasm_path.clone() }
+    }
+
+    let install_root = join_path(join_path(zed_ext_dir, "installed"), manifest.id)
+    let install_lang_dir = join_path(install_root, zed_blood.meta.LANGUAGE_REL_PATH)
+    let install_grammars_dir = join_path(install_root, "grammars")
+    make_dir_or_err(install_lang_dir)?
+    make_dir_or_err(install_grammars_dir)?
+
+    write_text_or_err(join_path(install_root, "extension.toml"), manifest_text)?
+
+    let src_lang_dir = join_path(source_dir, zed_blood.meta.LANGUAGE_REL_PATH)
+    let installed_names: Vec<str> = []
+    for file_name in zed_blood.meta.expected_language_files() {
+        let src_file = join_path(src_lang_dir, file_name)
+        if exists_or_false(src_file) {
+            let content = read_text_or_err(src_file)?
+            write_text_or_err(join_path(install_lang_dir, file_name), content)?
+            installed_names.push(file_name.clone())
+        }
+    }
+
+    let dst_wasm = join_path(install_grammars_dir, "${manifest.grammar_name}.wasm")
+    copy_binary_file(grammar_wasm_path, dst_wasm)?
+
+    let mask = zed_blood.core.compute_query_mask(installed_names.view_of())
+    let index_path = join_path(zed_ext_dir, "index.json")
+    let existing_index = if exists_or_false(index_path) {
+        read_text_or_err(index_path)?
+    } else {
+        ""
+    }
+    let updated_index = zed_blood.core.patch_zed_index(existing_index, manifest, mask, mode)?
+    write_text_or_err(index_path, updated_index)?
+
+    zed_blood.core.inspect_zed_index(updated_index, install_root, exists_or_false(dst_wasm))?
+}
+
+priv fn copy_binary_file(from: str, to: str) needs { std.sys.Fs } fails { zed_blood.model.ZedBloodError } {
+    try {
+        let bytes = std.sys.Fs.read(from)?
+        std.sys.Fs.write(to, bytes)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail .Io { path: to.clone(), detail: "$kind" }
+    }
+}
+
+/// Removes Blood from Zed's `installed/` directory and `index.json`.
+pub fn uninstall_extension(zed_ext_dir: str) -> bool needs { std.sys.Fs } fails { zed_blood.model.ZedBloodError } {
+    let install_root = join_path(join_path(zed_ext_dir, "installed"), zed_blood.meta.EXTENSION_ID)
+    let existed = exists_or_false(install_root)
+    if existed {
+        try {
+            std.sys.Fs.remove_tree(install_root)?
+        } catch {
+            std.sys.IoError { kind, .. } => fail .Io { path: install_root, detail: "$kind" }
+        }
+    }
+    let index_path = join_path(zed_ext_dir, "index.json")
+    if exists_or_false(index_path) {
+        let existing = read_text_or_err(index_path)?
+        let updated = zed_blood.core.remove_from_zed_index(
+            existing,
+            zed_blood.meta.EXTENSION_ID,
+            zed_blood.meta.LANGUAGE_NAME,
+        )?
+        write_text_or_err(index_path, updated)?
+    }
+    existed
+}
+
+/// Reads current Blood extension installation status from disk.
+pub fn read_install_status(zed_ext_dir: str) -> zed_blood.model.InstallStatus needs { std.sys.Fs } fails { zed_blood.model.ZedBloodError } {
+    let install_root = join_path(join_path(zed_ext_dir, "installed"), zed_blood.meta.EXTENSION_ID)
+    let wasm_path = join_path(join_path(install_root, "grammars"), "${zed_blood.meta.GRAMMAR_NAME}.wasm")
+    let wasm_present = exists_or_false(wasm_path)
+    let index_path = join_path(zed_ext_dir, "index.json")
+    let index_text = if exists_or_false(index_path) {
+        read_text_or_err(index_path)?
+    } else {
+        ""
+    }
+    zed_blood.core.inspect_zed_index(index_text, install_root, wasm_present)?
+}
+
+test "integration: install, status, and uninstall cycle on MemFs preserves peers" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/languages/blood")?
+        std.sys.Fs.make_dir_all("/zed/installed")?
+        std.sys.Fs.make_dir_all("/tmp")?
+        std.sys.write_text("/repo/extension.toml", """
+            id = "blood"
+            name = "Blood"
+            version = "0.1.0"
+            schema_version = 1
+            description = "Blood support"
+            repository = "https://github.com/gerardlesan/zed-blood"
+
+            [grammars.blood]
+            repository = "https://github.com/anomalyco/tree-sitter-blood"
+            rev = "53868306130cb4039580b2d12bf9d57684f93ab8"
+            """)?
+        std.sys.write_text("/repo/languages/blood/config.toml", "name = \"Blood\"\ngrammar = \"blood\"\npath_suffixes = [\"blood\"]\nline_comments = [\"// \"]\n")?
+        std.sys.write_text("/repo/languages/blood/highlights.scm", "(line_comment) @comment\n")?
+        std.sys.write_text("/repo/languages/blood/brackets.scm", "(\"(\" @open \")\" @close)\n")?
+        std.sys.write_text("/repo/languages/blood/indents.scm", "(block) @indent\n")?
+        std.sys.write_text("/repo/languages/blood/outline.scm", "(fn_item (identifier) @name) @item\n")?
+        std.sys.write_text("/repo/languages/blood/overrides.scm", "(line_comment) @comment.inclusive\n")?
+        std.sys.write_text("/repo/languages/blood/textobjects.scm", "(line_comment)+ @comment.around\n")?
+        std.sys.write_text("/repo/languages/blood/runnables.scm", "(test_item) @run\n")?
+        std.sys.write_text("/repo/languages/blood/tasks.json", "[]\n")?
+        std.sys.Fs.write("/tmp/blood.wasm", [0, 97, 115, 109, 1, 0, 0, 0])?
+        std.sys.write_text("/zed/index.json", "{\"extensions\":{\"zig\":{\"dev\":false}},\"themes\":{},\"icon_themes\":{},\"languages\":{\"Zig\":{\"extension\":\"zig\"}}}\n")?
+
+        let report = verify_source_dir("/repo")
+        assert report.ok
+        assert report.query_mask.bits == 687
+
+        let st = install_extension("/repo", "/zed", "/tmp/blood.wasm", .Dev)?
+        assert st.installed
+        assert st.dev
+        assert st.grammar_wasm_present
+        assert st.query_files_bits == 687
+
+        let live = read_install_status("/zed")?
+        assert live.installed
+        assert live.grammar_wasm_present
+
+        let index_after_install = std.sys.Fs.read_text("/zed/index.json")?
+        assert index_after_install.contains("\"zig\"")
+        assert index_after_install.contains("\"blood\"")
+
+        let removed = uninstall_extension("/zed")?
+        assert removed
+        let gone = read_install_status("/zed")?
+        assert !gone.installed
+        let index_after_remove = std.sys.Fs.read_text("/zed/index.json")?
+        assert index_after_remove.contains("\"zig\"")
+        assert !index_after_remove.contains("\"blood\"")
+    }
+}

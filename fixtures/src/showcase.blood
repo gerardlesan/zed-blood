@@ -1,0 +1,129 @@
+// Syntax highlighting showcase covering Blood v0.0.23 constructs.
+namespace showcase
+
+/// Maximum lines permitted per order.
+pub const MAX_LINES: u64 = 100
+
+/// Percentage constrained by a compile-time/runtime refinement.
+pub type Percent = u64 where self <= 100
+
+@derive(Eq, Ord, Hash, Show, Default)
+pub struct Line {
+    pub sku: str
+    pub qty: u64 = 1
+    priv unit_cents: u64 = 0
+}
+
+@derive(Eq, Show)
+pub enum Status {
+    Open
+    Paid(u64)
+    Flagged { reason: str, code: u16 }
+}
+
+@derive(Copy, Eq, Show)
+pub struct LimitError {
+    pub value: u64
+}
+
+pub service AuditLog default AuditLog.Silent {
+    fn record(event: str)
+}
+
+pub layer AuditLog.Silent: AuditLog {
+    fn record(event: str) {
+        let _ = event
+    }
+}
+
+pub bundle QuietHost = { AuditLog.Silent }
+
+/// Companion method illustrating owner type vs method name highlighting.
+pub fn Line.subtotal(l: Line) -> u64 {
+    l.qty * l.unit_cents
+}
+
+@overflow(wrap)
+priv fn mix_hash(seed: u64, n: u64) -> u64 {
+    let hex = 0x9E37_79B9_7F4A_7C15u64
+    let mask = 0b1010_0101u64
+    let oct = 0o755u64
+    (seed ^ (n * hex)) + (mask | oct)
+}
+
+pub fn summarize(
+    line: Line,
+    status: Status,
+    discount: Percent,
+) -> str needs { AuditLog } fails { LimitError } {
+    if line.qty > MAX_LINES {
+        fail LimitError { value: line.qty }
+    }
+    let raw_tag = r#"sku="raw"\n"#
+    let block_note = """
+        line=${line.sku}
+        literal_dollar=$$100
+        """
+    let sep: u8 = ','
+    let label = match status {
+        .Open => "open ($raw_tag)"
+        .Paid(at) if at > 0 => "paid@${at}"
+        .Flagged { reason, .. } => "flagged: $reason\n"
+        _ => "other"
+    }
+    let _ = block_note
+    let _ = sep
+    AuditLog.record("checked ${line.sku}")
+    let score = mix_hash(discount, line.qty)
+    let cap = std.u64.MAX
+    let ratio = 0.25_f64
+    let items: Vec<u64> = [1, 2, 3, 4]
+    let doubled = [x * 2 for x in items if x > 1]
+    let total = loop (i: u64 = 0, acc: u64 = 0) {
+        if i >= doubled.len() { break acc }
+        continue(i + 1, acc + doubled[i])
+    }
+    let r#type = "raw-ident"
+    "$label:$score:$total:$cap:$ratio:${r#type}"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { AuditLog.Silent } {
+        try {
+            let item = Line { sku: "BLD-01", qty: 3, unit_cents: 250 }
+            let pct = Percent(15)
+            let out = summarize(item, .Paid(42), pct)?
+            let sub = item.subtotal()
+            let maybe = Option.Some(sub)
+            if maybe is .Some(v) && v == 750 {
+                std.sys.Stdio.write_out("$out\n")?
+            }
+            0
+        } catch {
+            LimitError { value } => {
+                std.sys.Stdio.eprintln("limit exceeded: $value")
+                1
+            }
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("io error: $kind")
+                1
+            }
+        }
+    }
+}
+
+test "showcase summarizes paid line" {
+    provide { AuditLog.Silent } {
+        let item = Line { sku: "BLD-01", qty: 2, unit_cents: 500 }
+        assert item.subtotal() == 1000
+        let msg = summarize(item, .Paid(9), Percent(10))?
+        assert msg.starts_with("paid@9:")
+    }
+}
+
+test "showcase rejects quantity over MAX_LINES" {
+    provide { AuditLog.Silent } {
+        let big = Line { sku: "OVER", qty: 101, unit_cents: 1 }
+        assert (try summarize(big, .Open, Percent(0))) == .Err(LimitError { value: 101 })
+    }
+}

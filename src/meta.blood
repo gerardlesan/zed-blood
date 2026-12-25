@@ -1,0 +1,58 @@
+namespace zed_blood.meta
+
+pub const VERSION: str = "0.1"
+pub const SEMVER: str = "0.1.0"
+pub const SCHEMA_VERSION: u64 = 1
+
+pub const EXTENSION_ID: str = "blood"
+pub const EXTENSION_NAME: str = "Blood"
+pub const EXTENSION_DESC: str = "Blood programming language syntax highlighting, brackets, indentation, outline, textobjects, and runnables for Zed."
+pub const EXTENSION_REPO: str = "https://github.com/gerardlesan/zed-blood"
+
+pub const LANGUAGE_NAME: str = "Blood"
+pub const LANGUAGE_REL_PATH: str = "languages/blood"
+pub const GRAMMAR_NAME: str = "blood"
+pub const GRAMMAR_REPO: str = "https://github.com/anomalyco/tree-sitter-blood"
+pub const GRAMMAR_REV: str = "53868306130cb4039580b2d12bf9d57684f93ab8"
+
+/// Bit positions matching Zed's `extensions/index.json` `query_files` bitmask.
+pub const BIT_HIGHLIGHTS: u64 = 1
+pub const BIT_BRACKETS: u64 = 2
+pub const BIT_OUTLINE: u64 = 4
+pub const BIT_INDENTS: u64 = 8
+pub const BIT_INJECTIONS: u64 = 16
+pub const BIT_OVERRIDES: u64 = 32
+pub const BIT_REDACTIONS: u64 = 64
+pub const BIT_RUNNABLES: u64 = 128
+pub const BIT_DEBUGGER: u64 = 256
+pub const BIT_TEXTOBJECTS: u64 = 512
+
+pub fn expected_language_files() -> Vec<str> {
+    [
+        "config.toml",
+        "highlights.scm",
+        "brackets.scm",
+        "indents.scm",
+        "outline.scm",
+        "overrides.scm",
+        "textobjects.scm",
+        "runnables.scm",
+        "tasks.json",
+    ]
+}
+
+pub fn query_bit_for_name(file_name: str) -> u64 {
+    match file_name {
+        "highlights.scm" => BIT_HIGHLIGHTS
+        "brackets.scm" => BIT_BRACKETS
+        "outline.scm" => BIT_OUTLINE
+        "indents.scm" => BIT_INDENTS
+        "injections.scm" => BIT_INJECTIONS
+        "overrides.scm" => BIT_OVERRIDES
+        "redactions.scm" => BIT_REDACTIONS
+        "runnables.scm" => BIT_RUNNABLES
+        "debugger.scm" => BIT_DEBUGGER
+        "textobjects.scm" => BIT_TEXTOBJECTS
+        _ => 0
+    }
+}
